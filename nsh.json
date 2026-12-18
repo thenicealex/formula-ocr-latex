@@ -1,0 +1,12 @@
+{
+  "name": "Latex OCR",
+  "id": "io.github.thenicealex.latexocr",
+  "version": "2.0.0",
+  "build": 2,
+  "web": {
+    "host": "./host.js"
+  },
+  "capabilities": {
+    "host": ["latexocr.*"]
+  }
+}

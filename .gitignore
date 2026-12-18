@@ -13,12 +13,12 @@ __pycache__/
 *.DS_Store
 .vscode/
 *.egg-info/
-dist/
 build/
 *.egg
 *.whl
 *.tar.gz
 .venv/
 .vercel/
+.nsh/
 node_modules/
 public/

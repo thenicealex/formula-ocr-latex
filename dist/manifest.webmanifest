@@ -1,0 +1,11 @@
+{
+  "id": "io.github.thenicealex.latexocr",
+  "name": "Latex OCR",
+  "short_name": "Latex OCR",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": []
+}

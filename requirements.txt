@@ -1,4 +1,4 @@
-streamlit>= 1.56.0
 Pillow
 requests
 python-dotenv
+curl_cffi

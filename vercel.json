@@ -1,0 +1,14 @@
+{
+  "framework": null,
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "regions": ["hkg1"],
+  "functions": {
+    "api/recognize.py": {
+      "maxDuration": 60
+    },
+    "api/formula.mjs": {
+      "maxDuration": 15
+    }
+  }
+}

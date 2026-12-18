@@ -1,23 +1,61 @@
-# 图片转公式
+# LaTeX OCR
 
-## 界面预览
+使用 [NSH](https://nsh.dev/) 重构的公式 OCR 网页应用：粘贴、拖拽或选择公式图片，调用 SimpleTex 识别为 LaTeX，并在浏览器内生成、复制和下载 PNG 预览。
 
-### 深色主题
+## 功能
 
-![应用预览](assets/app-preview.png)
+- 支持 **标准模型 / Turbo 模型**，切换模型会自动重新识别当前图片
+- 支持 Ctrl/⌘ + V 粘贴截图、拖拽图片、选择本地图片
+- 展示识别置信度、耗时、请求 ID 与 LaTeX 代码
+- 一键复制 LaTeX、复制 PNG、下载 PNG
+- 使用统计仅保存在当前浏览器的 `localStorage`（通过 NSH `Storage`），不跨设备同步
+- 响应式界面，使用 NSH + Tailwind CSS 构建
 
-### 浅色主题
+## 技术结构
 
-![浅色主题应用预览](assets/app-preview-light.png)
+| 路径 | 说明 |
+| --- | --- |
+| `App.tsx` | NSH 前端应用入口 |
+| `host.js` | Web 宿主模块：图片选择/压缩、剪贴板、下载、拖拽与 API 请求 |
+| `api/recognize.py` | Vercel Python Function：SimpleTex OCR 代理 |
+| `api/formula.mjs` | Vercel Node Function：MathJax LaTeX → SVG 渲染 |
+| `scripts/build.mjs` | 安装/定位 NSH，打包 Web 静态站到 `dist/` |
+| `scripts/dev.mjs` | 本地构建并启动静态站 + API 预览 |
+| `tests/`、`App.test.tsx` | Node、Python 与 NSH UI 测试 |
 
-## 配置 SimpleTex
+## 环境变量
 
-应用启动前，需在 [SimpleTex 开放平台](https://simpletex.cn/user/center) 创建应用，并配置其 APP ID 与 APP Secret：
+在 `.env`（本地）或 Vercel 项目环境变量中配置：
 
 ```bash
-export SIMPLETEX_APP_ID="你的 APP ID"
-export SIMPLETEX_APP_SECRET="你的 APP Secret"
-streamlit run app.py
+SIMPLETEX_APP_ID=...
+SIMPLETEX_APP_SECRET=...
 ```
 
-部署到 Streamlit 时，也可以将同名字段配置在 `secrets.toml` 中。APP Secret 仅用于服务端请求签名，不会发送到浏览器或 SimpleTex 请求体。
+## 本地开发
+
+```bash
+npm install
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+npm run dev
+```
+
+打开 `http://127.0.0.1:3000`。也可以使用 `nsh run App.tsx --target web --port 8790` 进行前端热更新开发（API 需另行代理到 `/api`）。
+
+## 测试与构建
+
+```bash
+npm test        # Formula API + NSH UI + Python API 测试
+npm run build   # 生成本地 dist/ 静态站点（Vercel 远程构建直接使用仓库内预构建的 dist/）
+```
+
+> 说明：`nsh` Linux CLI 需要较新的运行环境，Vercel 构建镜像中无法执行，因此 `dist/` 会随仓库提交；修改前端后请先在本地执行 `npm run build` 并提交更新后的 `dist/`。
+
+## 部署
+
+项目已配置 `vercel.json`：构建命令为 `npm run build`，静态产物目录为 `dist/`，`api/` 下两个接口自动作为 Vercel Functions 部署。
+
+```bash
+vercel --prod
+```
