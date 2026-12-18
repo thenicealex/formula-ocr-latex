@@ -1,11 +1,19 @@
 {
   "id": "io.github.thenicealex.latexocr",
-  "name": "Latex OCR",
+  "name": "Latex OCR · 公式图片转 LaTeX",
   "short_name": "Latex OCR",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#ffffff",
-  "icons": []
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "description": "公式图片转 LaTeX，并导出 PNG。"
 }

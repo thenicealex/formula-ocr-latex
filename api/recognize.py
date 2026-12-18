@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import string
 import threading
@@ -293,6 +294,9 @@ class handler(BaseHTTPRequestHandler):
     def send_json(self, status: int, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
+        request_id = getattr(self, "request_id", "")
+        if request_id:
+            self.send_header("X-Request-Id", request_id)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -300,6 +304,16 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self) -> None:
+        started = time.monotonic()
+        supplied = (self.headers.get("X-Request-Id") or "").strip()
+        self.request_id = (
+            supplied
+            if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", supplied)
+            else secrets.token_hex(8)
+        )
+        status = 500
+        model = "standard"
+        image_size = 0
         try:
             check_rate_limit(self.headers)
             raw_length = self.headers.get("Content-Length")
@@ -314,13 +328,32 @@ class handler(BaseHTTPRequestHandler):
             if length > MAX_UPLOAD_BYTES:
                 raise ApiError(413, "图片不能超过 4 MB，请裁剪或压缩后重试。")
             image_bytes = self.rfile.read(length)
+            image_size = len(image_bytes)
             model = (self.headers.get("X-Model") or "standard").strip().lower()
             result = recognize_image(image_bytes, self.headers.get("Content-Type", ""), model)
-            self.send_json(200, result)
+            status = 200
+            self.send_json(status, result)
         except ApiError as exc:
-            self.send_json(exc.status, {"error": exc.message})
+            status = exc.status
+            self.send_json(status, {"error": exc.message})
         except Exception:  # noqa: BLE001 - never leak internals to the browser
-            self.send_json(500, {"error": "识别服务发生异常，请稍后重试。"})
+            self.send_json(status, {"error": "识别服务发生异常，请稍后重试。"})
+        finally:
+            print(
+                json.dumps(
+                    {
+                        "event": "recognize_request",
+                        "route": "/api/recognize",
+                        "request_id": self.request_id,
+                        "status": status,
+                        "duration_ms": round((time.monotonic() - started) * 1000),
+                        "model": model,
+                        "image_bytes": image_size,
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)

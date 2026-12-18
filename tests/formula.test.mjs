@@ -49,7 +49,11 @@ async function callHandler(method, body, headers = {}) {
   request.headers = headers;
   const response = mockResponse();
   await handler(request, response);
-  return { status: response.statusCode, payload: JSON.parse(response.body) };
+  return {
+    status: response.statusCode,
+    payload: JSON.parse(response.body),
+    headers: response.headers,
+  };
 }
 
 test("formula handler renders valid requests and rejects invalid ones", async () => {
@@ -57,6 +61,7 @@ test("formula handler renders valid requests and rejects invalid ones", async ()
   assert.equal(ok.status, 200);
   assert.ok(ok.payload.svg.startsWith("<svg "));
   assert.ok(ok.payload.width > 0);
+  assert.match(ok.headers["x-request-id"], /^[A-Za-z0-9._-]+$/);
 
   const invalid = await callHandler("POST", JSON.stringify({ latex: "" }));
   assert.equal(invalid.status, 400);

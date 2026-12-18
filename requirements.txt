@@ -1,4 +1,4 @@
-Pillow
-requests
-python-dotenv
-curl_cffi
+Pillow==13.0.0
+requests==2.34.2
+python-dotenv==1.2.4
+curl_cffi==0.17.1

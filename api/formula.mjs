@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mathjax } from "mathjax-full/js/mathjax.js";
 import { TeX } from "mathjax-full/js/input/tex.js";
 import { SVG } from "mathjax-full/js/output/svg.js";
@@ -196,16 +197,43 @@ function readRequestBody(request) {
   });
 }
 
+function requestIdFor(request) {
+  const supplied = request.headers?.["x-request-id"];
+  if (typeof supplied === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(supplied)) return supplied;
+  return randomUUID();
+}
+
 function sendJson(response, status, payload) {
+  const state = response.__latexOcrState;
   const body = JSON.stringify(payload);
   response.statusCode = status;
+  if (state?.id) response.setHeader("X-Request-Id", state.id);
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("Content-Length", Buffer.byteLength(body));
   response.setHeader("Cache-Control", "no-store");
   response.end(body);
+  if (state && !state.logged) {
+    state.logged = true;
+    console.log(
+      JSON.stringify({
+        event: "formula_request",
+        route: "/api/formula",
+        request_id: state.id,
+        status,
+        duration_ms: Date.now() - state.started,
+        latex_length: state.latexLength || 0,
+      }),
+    );
+  }
 }
 
 export default async function handler(request, response) {
+  response.__latexOcrState = {
+    id: requestIdFor(request),
+    started: Date.now(),
+    latexLength: 0,
+    logged: false,
+  };
   if (request.method !== "POST") {
     response.setHeader("Allow", "POST");
     sendJson(response, 405, { error: "仅支持 POST 请求。" });
@@ -225,6 +253,7 @@ export default async function handler(request, response) {
       return;
     }
     const latex = body && typeof body === "object" ? body.latex : undefined;
+    if (typeof latex === "string") response.__latexOcrState.latexLength = latex.length;
     if (typeof latex !== "string" || !latex.trim()) {
       sendJson(response, 400, { error: "公式内容不能为空。" });
       return;

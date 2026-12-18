@@ -67,7 +67,25 @@ npm test        # Formula API + NSH UI + Python API 测试
 npm run build   # 生成本地 dist/ 静态站点（Vercel 远程构建直接使用仓库内预构建的 dist/）
 ```
 
-> 说明：`nsh` Linux CLI 需要较新的运行环境，Vercel 构建镜像中无法执行，因此 `dist/` 会随仓库提交；修改前端后请先在本地执行 `npm run build` 并提交更新后的 `dist/`。
+> 说明：`nsh` Linux CLI 需要较新的运行环境，Vercel 构建镜像中无法执行，因此 `dist/` 会随仓库提交；修改前端后请先在本地执行 `npm run build` 并提交更新后的 `dist/`。CI 会校验 `dist/` 是否与源码同步。
+
+## CI
+
+`.github/workflows/ci.yml` 会在 Node 22 / Python 3.12 环境执行：
+
+```bash
+npm ci
+python -m pip install -r requirements.txt
+npm run build
+npm test
+git diff --exit-code -- dist
+```
+
+构建脚本会校验 NSH 发布包的 SHA-256，避免下载被篡改的 CLI。依赖版本固定在 `requirements.txt` 与 `package-lock.json` 中。
+
+## 安全响应头与 SEO
+
+`vercel.json` 为全站设置 `X-Content-Type-Options`、`Referrer-Policy`、`Permissions-Policy`、`X-Frame-Options` 和 CSP `frame-ancestors` 等响应头；构建后处理会写入中文 `lang`、页面标题、描述、canonical、favicon、Open Graph/Twitter 卡片和 PWA manifest。
 
 ## 部署
 
