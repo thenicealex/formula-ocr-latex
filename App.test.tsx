@@ -27,6 +27,7 @@ function makeHandlers(overrides: Record<string, Handler> = {}) {
       const model = (data as { model?: string })?.model === "turbo" ? "turbo" : "standard";
       return { latex: "E = mc^2", confidence: 0.98, requestId: "req-1", model };
     },
+    "latexocr.cancelRecognition": () => ({ cancelled: true }),
     "latexocr.renderPng": () => PREVIEW,
     "latexocr.copyText": () => ({ copied: true }),
     "latexocr.copyPng": () => ({ copied: true }),

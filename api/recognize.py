@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import string
+import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -22,6 +23,13 @@ except ImportError:  # pragma: no cover - fallback for minimal local installs
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
+MAX_IMAGE_PIXELS = 24_000_000
+MAX_IMAGE_SIDE = 4096
+MAX_PNG_BYTES = 8 * 1024 * 1024
+UPSTREAM_TIMEOUT_SECONDS = 18
+RATE_LIMIT_REQUESTS = 12
+RATE_LIMIT_WINDOW_SECONDS = 60
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 MODEL_URLS = {
     "standard": "https://server.simpletex.cn/api/latex_ocr",
     "turbo": "https://server.simpletex.cn/api/latex_ocr_turbo",
@@ -59,6 +67,37 @@ class RecognitionResult(dict):
     pass
 
 
+_rate_limit_buckets: dict[str, tuple[float, int]] = {}
+_rate_limit_lock = threading.Lock()
+
+
+def _client_ip(headers) -> str:
+    for name in ("cf-connecting-ip", "x-real-ip", "x-forwarded-for"):
+        value = headers.get(name)
+        if value:
+            return value.split(",")[0].strip() or "unknown"
+    return "unknown"
+
+
+def check_rate_limit(headers) -> None:
+    """Fail-safe per-instance limiter; Vercel Firewall provides the global limit."""
+    if RATE_LIMIT_REQUESTS <= 0:
+        return
+    now = time.monotonic()
+    key = _client_ip(headers)
+    with _rate_limit_lock:
+        reset_at, count = _rate_limit_buckets.get(key, (0.0, 0))
+        if now >= reset_at:
+            reset_at = now + RATE_LIMIT_WINDOW_SECONDS
+            count = 0
+        count += 1
+        _rate_limit_buckets[key] = (reset_at, count)
+        if len(_rate_limit_buckets) > 10_000:
+            _rate_limit_buckets.clear()
+    if count > RATE_LIMIT_REQUESTS:
+        raise ApiError(429, "请求过于频繁，请稍后重试。")
+
+
 def build_signed_headers(
     data: dict,
     app_id: str,
@@ -80,11 +119,32 @@ def build_signed_headers(
     return headers
 
 
+def _resize_for_ocr(image: Image.Image) -> Image.Image:
+    width, height = image.size
+    if width <= 0 or height <= 0:
+        raise ApiError(400, "图片尺寸无效，请换一张图片重试。")
+    if width * height > MAX_IMAGE_PIXELS:
+        raise ApiError(413, "图片像素过大，请裁剪或压缩后重试。")
+
+    scale = min(1.0, MAX_IMAGE_SIDE / max(width, height))
+    if scale < 1.0:
+        image = image.resize(
+            (max(1, round(width * scale)), max(1, round(height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+    return image
+
+
 def convert_image_to_png(image_bytes: bytes) -> bytes:
-    """Orient, flatten transparency onto white and encode as PNG for SimpleTex."""
+    """Orient, downscale, flatten transparency and encode as PNG for SimpleTex."""
     try:
         with Image.open(io.BytesIO(image_bytes)) as source:
+            width, height = source.size
+            if width * height > MAX_IMAGE_PIXELS:
+                raise ApiError(413, "图片像素过大，请裁剪或压缩后重试。")
+
             image = ImageOps.exif_transpose(source)
+            image = _resize_for_ocr(image)
             if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
                 rgba = image.convert("RGBA")
                 background = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -92,9 +152,22 @@ def convert_image_to_png(image_bytes: bytes) -> bytes:
                 image = background
             elif image.mode != "RGB":
                 image = image.convert("RGB")
-            output = io.BytesIO()
-            image.save(output, format="PNG")
-            return output.getvalue()
+
+            for _ in range(3):
+                output = io.BytesIO()
+                image.save(output, format="PNG")
+                png = output.getvalue()
+                if len(png) <= MAX_PNG_BYTES:
+                    return png
+                ratio = (MAX_PNG_BYTES / len(png)) ** 0.5 * 0.92
+                width, height = image.size
+                image = image.resize(
+                    (max(1, round(width * ratio)), max(1, round(height * ratio))),
+                    Image.Resampling.LANCZOS,
+                )
+            raise ApiError(413, "图片过大，请裁剪或压缩后重试。")
+    except ApiError:
+        raise
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as exc:
         raise ApiError(400, "无法读取图片，请使用 PNG、JPG 或 WEBP 格式的图片。") from exc
 
@@ -129,7 +202,7 @@ def post_to_simpletex(api_url: str, data: dict, png_bytes: bytes, headers: dict)
                 api_url,
                 multipart=multipart,
                 headers=headers,
-                timeout=8,
+                timeout=UPSTREAM_TIMEOUT_SECONDS,
                 impersonate="chrome110",
             )
         finally:
@@ -141,7 +214,7 @@ def post_to_simpletex(api_url: str, data: dict, png_bytes: bytes, headers: dict)
         data=data,
         files={"file": ("formula.png", png_bytes, "image/png")},
         headers=headers,
-        timeout=30,
+        timeout=UPSTREAM_TIMEOUT_SECONDS,
     )
 
 
@@ -228,6 +301,7 @@ class handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         try:
+            check_rate_limit(self.headers)
             raw_length = self.headers.get("Content-Length")
             if raw_length is None:
                 raise ApiError(411, "请求缺少图片内容。")

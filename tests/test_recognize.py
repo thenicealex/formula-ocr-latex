@@ -10,10 +10,12 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from api import recognize  # noqa: E402
 from api.recognize import (  # noqa: E402
     ApiError,
     build_signed_headers,
     call_simpletex,
+    check_rate_limit,
     convert_image_to_png,
     recognize_image,
     simpletex_error_message,
@@ -54,6 +56,42 @@ class ImageConversionTests(unittest.TestCase):
         with self.assertRaises(ApiError) as context:
             convert_image_to_png(b"not an image")
         self.assertEqual(context.exception.status, 400)
+
+    def test_oversized_pixel_count_is_rejected(self):
+        source = Image.new("RGB", (2, 2), (255, 255, 255))
+        buffer = io.BytesIO()
+        source.save(buffer, format="PNG")
+
+        with patch("api.recognize.MAX_IMAGE_PIXELS", 1):
+            with self.assertRaises(ApiError) as context:
+                convert_image_to_png(buffer.getvalue())
+        self.assertEqual(context.exception.status, 413)
+        self.assertIn("像素过大", context.exception.message)
+
+    def test_wide_image_is_downscaled_before_png_encoding(self):
+        source = Image.new("RGB", (5000, 100), (255, 255, 255))
+        buffer = io.BytesIO()
+        source.save(buffer, format="PNG")
+
+        with patch("api.recognize.MAX_IMAGE_SIDE", 1000):
+            png = convert_image_to_png(buffer.getvalue())
+        with Image.open(io.BytesIO(png)) as result:
+            self.assertLessEqual(max(result.size), 1000)
+
+
+class RateLimitTests(unittest.TestCase):
+    def test_rate_limit_blocks_after_twelve_requests(self):
+        recognize._rate_limit_buckets.clear()
+        headers = {"cf-connecting-ip": "198.51.100.88"}
+        try:
+            for _ in range(12):
+                check_rate_limit(headers)
+            with self.assertRaises(ApiError) as context:
+                check_rate_limit(headers)
+            self.assertEqual(context.exception.status, 429)
+            self.assertIn("请求过于频繁", context.exception.message)
+        finally:
+            recognize._rate_limit_buckets.clear()
 
 
 class SimpleTexTests(unittest.TestCase):

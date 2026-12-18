@@ -283,6 +283,19 @@ function App() {
     if (current) processImage(current);
   }
 
+  function cancelRecognition() {
+    if (!busy()) return;
+    requestSeq += 1;
+    try {
+      void host.call("latexocr.cancelRecognition");
+    } catch {
+      /* The request is already ignored locally. */
+    }
+    status.set("idle");
+    previewLoading.set(false);
+    error.set("已取消识别，可重新选择图片或重试。");
+  }
+
   async function openSimpleTex() {
     try {
       await host.call("latexocr.openUrl", { url: "https://simpletex.cn/" });
@@ -443,6 +456,13 @@ function App() {
           <View testID="recognizing" class="rounded-3xl bg-white border border-slate-200 p-6 flex flex-col gap-2 items-center">
             <Text class="text-base font-semibold text-slate-800">正在识别公式…</Text>
             <Text class="text-sm text-slate-500">使用{model() === "turbo" ? " Turbo " : "标准"}模型，请稍候</Text>
+            <Button
+              testID="cancel-recognition"
+              onPress={cancelRecognition}
+              class="mt-2 px-4 py-2 rounded-xl bg-white border border-slate-200 active:bg-slate-50"
+            >
+              <Text class="text-slate-700 text-sm font-semibold">取消识别</Text>
+            </Button>
           </View>
         ) : null}
 

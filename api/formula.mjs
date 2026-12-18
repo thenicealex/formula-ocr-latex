@@ -5,15 +5,80 @@ import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
 import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
 import { AllPackages } from "mathjax-full/js/input/tex/AllPackages.js";
 
-const MAX_LATEX_LENGTH = 20000;
+const MAX_LATEX_LENGTH = 4000;
+const MAX_REQUEST_BYTES = 64 * 1024;
+const MAX_SVG_BYTES = 1024 * 1024;
+const RATE_LIMIT_REQUESTS = 12;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_KEYS = 10_000;
 const BASE_FONT_PX = 16;
+const ALLOWED_TEX_PACKAGES = new Set([
+  "base",
+  "ams",
+  "newcommand",
+  "noundefined",
+  "color",
+  "boldsymbol",
+  "braket",
+  "mathtools",
+  "mhchem",
+  "cases",
+  "cancel",
+  "textcomp",
+  "unicode",
+  "upgreek",
+  "gensymb",
+  "tagformat",
+  "configmacros",
+  "textmacros",
+]);
+
+const rateLimitBuckets = new Map();
+
+function clientIp(request) {
+  const headers = request?.headers || {};
+  for (const name of ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"]) {
+    const value = headers[name];
+    if (value) return String(value).split(",")[0].trim() || "unknown";
+  }
+  return request?.socket?.remoteAddress || "unknown";
+}
+
+export function checkRateLimit(request) {
+  if (RATE_LIMIT_REQUESTS <= 0) return false;
+  const now = Date.now();
+  const key = clientIp(request);
+  let bucket = rateLimitBuckets.get(key);
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { resetAt: now + RATE_LIMIT_WINDOW_MS, count: 0 };
+  }
+  bucket.count += 1;
+  rateLimitBuckets.set(key, bucket);
+  if (rateLimitBuckets.size > RATE_LIMIT_MAX_KEYS) {
+    for (const [candidate, entry] of rateLimitBuckets) {
+      if (entry.resetAt <= now) rateLimitBuckets.delete(candidate);
+    }
+  }
+  return bucket.count > RATE_LIMIT_REQUESTS;
+}
 
 const adaptor = liteAdaptor();
 RegisterHTMLHandler(adaptor);
-const tex = new TeX({ packages: AllPackages });
+const tex = new TeX({
+  packages: AllPackages.filter((name) => ALLOWED_TEX_PACKAGES.has(name)),
+});
 const svgOutput = new SVG({ fontCache: "none" });
 const document = mathjax.document("", { InputJax: tex, OutputJax: svgOutput });
 document.updateDocument();
+
+function sanitizeSvgInner(inner) {
+  return inner
+    .replace(/<\s*(script|style|iframe|object|embed|foreignObject|image|a)\b[^>]*>/gi, "")
+    .replace(/<\s*\/\s*(script|style|iframe|object|embed|foreignObject|image|a)\s*>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\s(?:href|xlink:href)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/javascript\s*:/gi, "");
+}
 
 export function normalizeLatex(value) {
   if (typeof value !== "string") {
@@ -45,8 +110,12 @@ export function renderLatexSvg(value) {
   if (/data-mjx-error|data-mml-node="merror"/.test(inner)) {
     throw new Error("LaTeX 语法有误，无法渲染该公式。");
   }
-  // Anchors are not needed in a raster formula and could carry arbitrary URLs.
-  inner = inner.replace(/<a\b[^>]*>/gi, "").replace(/<\/a>/gi, "");
+  // Keep only the SVG features MathJax needs for a raster formula. This also
+  // removes links and event handlers that user-supplied TeX must never emit.
+  inner = sanitizeSvgInner(inner);
+  if (Buffer.byteLength(inner, "utf8") > MAX_SVG_BYTES) {
+    throw new Error("公式图形过大，请缩短或简化后重试。");
+  }
   const style = adaptor.getAttribute(svgNode, "style");
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${values.join(" ")}" ` +
@@ -59,17 +128,71 @@ export function renderLatexSvg(value) {
   };
 }
 
-function readRequestBody(request) {
-  if (request.body !== undefined) {
-    if (typeof request.body === "string") return request.body;
-    if (Buffer.isBuffer(request.body)) return request.body.toString("utf8");
-    if (request.body && typeof request.body === "object") return JSON.stringify(request.body);
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
   }
+}
+
+function requestTooLarge() {
+  return new RequestError(413, "公式请求内容不能超过 64 KB。");
+}
+
+function checkSize(length) {
+  if (length > MAX_REQUEST_BYTES) throw requestTooLarge();
+}
+
+function readRequestBody(request) {
+  const contentLength = Number(request.headers?.["content-length"]);
+  if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
+    throw requestTooLarge();
+  }
+
+  if (request.body !== undefined) {
+    if (typeof request.body === "string") {
+      checkSize(Buffer.byteLength(request.body, "utf8"));
+      return request.body;
+    }
+    if (Buffer.isBuffer(request.body)) {
+      checkSize(request.body.length);
+      return request.body.toString("utf8");
+    }
+    if (request.body && typeof request.body === "object") {
+      const raw = JSON.stringify(request.body);
+      checkSize(Buffer.byteLength(raw, "utf8"));
+      return raw;
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const chunks = [];
-    request.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
-    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    request.on("error", reject);
+    let size = 0;
+    let finished = false;
+
+    const fail = (error) => {
+      if (finished) return;
+      finished = true;
+      reject(error);
+    };
+
+    request.on("data", (chunk) => {
+      if (finished) return;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buffer.length;
+      if (size > MAX_REQUEST_BYTES) {
+        fail(requestTooLarge());
+        request.destroy();
+        return;
+      }
+      chunks.push(buffer);
+    });
+    request.on("end", () => {
+      if (finished) return;
+      finished = true;
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    request.on("error", fail);
   });
 }
 
@@ -86,6 +209,10 @@ export default async function handler(request, response) {
   if (request.method !== "POST") {
     response.setHeader("Allow", "POST");
     sendJson(response, 405, { error: "仅支持 POST 请求。" });
+    return;
+  }
+  if (checkRateLimit(request)) {
+    sendJson(response, 429, { error: "请求过于频繁，请稍后重试。" });
     return;
   }
   try {
@@ -114,7 +241,11 @@ export default async function handler(request, response) {
       return;
     }
     sendJson(response, 200, result);
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestError) {
+      sendJson(response, error.status, { error: error.message });
+      return;
+    }
     sendJson(response, 500, { error: "公式渲染服务发生异常，请稍后重试。" });
   }
 }

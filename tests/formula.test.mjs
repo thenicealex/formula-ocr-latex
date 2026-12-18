@@ -8,7 +8,7 @@ test("normalizeLatex validates input", () => {
   assert.equal(normalizeLatex("  x^2 + 1  "), "x^2 + 1");
   assert.throws(() => normalizeLatex("   "), /公式内容不能为空/);
   assert.throws(() => normalizeLatex(123), /请提供需要渲染的 LaTeX 文本/);
-  assert.throws(() => normalizeLatex("x".repeat(20001)), /公式过长/);
+  assert.throws(() => normalizeLatex("x".repeat(4001)), /公式过长/);
 });
 
 test("renderLatexSvg renders a formula with finite dimensions", () => {
@@ -21,6 +21,11 @@ test("renderLatexSvg renders a formula with finite dimensions", () => {
 
 test("renderLatexSvg rejects invalid LaTeX", () => {
   assert.throws(() => renderLatexSvg("\\frac{1}{"), /LaTeX|渲染/);
+});
+
+test("renderLatexSvg does not emit links or event handlers", () => {
+  const result = renderLatexSvg("\\href{javascript:alert(1)}{x}");
+  assert.doesNotMatch(result.svg, /href|javascript:|on[a-z]+\s*=/i);
 });
 
 function mockResponse() {
@@ -37,10 +42,11 @@ function mockResponse() {
   };
 }
 
-async function callHandler(method, body) {
+async function callHandler(method, body, headers = {}) {
   const request = Readable.from(body === undefined ? [] : [body]);
   request.method = method;
   request.body = body;
+  request.headers = headers;
   const response = mockResponse();
   await handler(request, response);
   return { status: response.statusCode, payload: JSON.parse(response.body) };
@@ -61,4 +67,29 @@ test("formula handler renders valid requests and rejects invalid ones", async ()
 
   const wrongMethod = await callHandler("GET");
   assert.equal(wrongMethod.status, 405);
+});
+
+test("formula handler rejects oversized requests", async () => {
+  const oversizedBody = JSON.stringify({ latex: "x", padding: "a".repeat(70 * 1024) });
+  const result = await callHandler("POST", oversizedBody);
+  assert.equal(result.status, 413);
+  assert.match(result.payload.error, /64 KB/);
+
+  const oversizedLatex = await callHandler(
+    "POST",
+    JSON.stringify({ latex: "x".repeat(4001) }),
+  );
+  assert.equal(oversizedLatex.status, 400);
+  assert.match(oversizedLatex.payload.error, /公式过长/);
+});
+
+test("formula handler rate limits bursts by client IP", async () => {
+  const headers = { "x-forwarded-for": "198.51.100.77" };
+  for (let index = 0; index < 12; index += 1) {
+    const ok = await callHandler("POST", JSON.stringify({ latex: "x" }), headers);
+    assert.equal(ok.status, 200);
+  }
+  const limited = await callHandler("POST", JSON.stringify({ latex: "x" }), headers);
+  assert.equal(limited.status, 429);
+  assert.match(limited.payload.error, /请求过于频繁/);
 });
