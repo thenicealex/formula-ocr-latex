@@ -2,6 +2,14 @@
 
 使用 [NSH](https://nsh.dev/) 重构的公式 OCR 网页应用：粘贴、拖拽或选择公式图片，调用 SimpleTex 识别为 LaTeX，并在浏览器内生成、复制和下载 PNG 预览。
 
+在线体验：<https://latex.bitw.top>
+
+## 界面预览
+
+![LaTeX OCR 首页](assets/app-preview.png)
+
+![识别结果与 LaTeX 导出](assets/app-preview-result.png)
+
 ## 功能
 
 - 支持 **标准模型 / Turbo 模型**，切换模型会自动重新识别当前图片
